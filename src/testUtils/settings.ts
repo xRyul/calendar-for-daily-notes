@@ -25,6 +25,9 @@ export function getDefaultSettings(
       weeklyNoteTemplate: "",
       localeOverride: "system-default",
 
+      titleProvider: "ollama",
+      localChatBaseUrl: "http://127.0.0.1:1234/v1",
+      localChatModel: "",
       ollamaTitlesEnabled: false,
       ollamaBaseUrl: "http://127.0.0.1:11434",
       ollamaModel: "gemma3:4b",

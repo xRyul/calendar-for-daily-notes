@@ -29,9 +29,9 @@ Calendar for daily notes with grouped lists view, created-on-day notes and attac
     - Right-click any day row or file to assign one of 8 colors (red, orange, yellow, green, blue, purple, pink, gray)
       ![Obsidian_4QPu8IIZ3y](https://github.com/user-attachments/assets/656836e7-086d-46ac-b2d5-f554672b7ea7)
     - Colors display as a subtle background highlight
-- Adds an optional title generation via `gemma3:4b`
-    - When enabled, each daily note row in List view shows a small refresh icon to generate/update the title. Gnerates 3 keywords + 1-sentence description from note content
-    - Uses your local Ollama server (default: `http://127.0.0.1:11434`)
+- Optional local title generation
+    - When enabled, each daily note row in List view shows a small refresh icon to generate/update the title. Generates 3 keywords + 1-sentence description from note content
+    - Uses Ollama by default, or a local OpenAI-compatible server such as LM Studio
     - Cached by file mtime (regenerates only when content changes)
     - Generated titles are stored in plugin data (it **does not rename files**)
 - UI Enhancements
@@ -39,11 +39,18 @@ Calendar for daily notes with grouped lists view, created-on-day notes and attac
     - Remember view state: Optional persistence of displayed month, list open/closed state, and expanded groups across restarts
     - Responsive scaling: Calendar auto-scales in narrow sidebars
 
+## Use LM Studio for titles
+
+1. Start the local server with a model that supports JSON Schema output.
+2. In List view, open settings, enable **Local titles** and choose **OpenAI-compatible (local)**. The default base URL is `http://127.0.0.1:1234/v1`. Keep the API prefix but omit `/models` and `/chat/completions`.
+3. Click **Check** after loading a model, select its ID, then click the refresh icon beside a daily note. If the list is empty, confirm that the local server exposes the model at `/v1/models`.
+4. To switch back, choose **Ollama**. Its saved URL and model are independent.
+
 ## Network & privacy
-- Title generation is optional, and sends note text only to your **local Ollama** server (`http://127.0.0.1:11434` by default).
-- The plugin itself only talks to that local endpoint. When you click **Pull** (or generate titles without the model present), your Ollama server will download `gemma3:4b` from its configured registry (internet) just like `ollama pull gemma3:4b` on the CLI.
-- Disable title generation in settings to avoid any Ollama requests.
-- Generated titles are cached per file mtime; content isn’t re-sent unless the note changes.
+- Title generation is off by default. Checking the model list sends no note text. Generating a title sends the prepared note to the selected server. Use a trusted local server without redirects.
+- Ollama defaults to `http://127.0.0.1:11434`. **Pull** is only available for Ollama and can download `gemma3:4b` through its registry.
+- The compatible option accepts loopback addresses only (`127.0.0.1`, `localhost`, or `[::1]`). It requires a server that accepts requests without an API key. It never switches to Ollama on failure.
+- Changing providers keeps existing titles. Refresh an individual title to regenerate it with the new model.
 
 ## Credit
 
