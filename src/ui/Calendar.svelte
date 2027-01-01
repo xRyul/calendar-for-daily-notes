@@ -35,6 +35,7 @@
     normalizeOllamaBaseUrl,
     safeParseJson,
   } from "src/ollama/client";
+  import { createLocalChat } from "src/ollama/localChat";
   import type { OllamaGenerateResponse } from "src/ollama/client";
   import { upsertOllamaTitleCacheEntry } from "src/ollama/cache";
   import type { OllamaTitleCache } from "src/ollama/cache";
@@ -323,6 +324,8 @@
   const ollamaTimeoutInputId = `${ollamaIdPrefix}-timeout`;
   const ollamaCacheInputId = `${ollamaIdPrefix}-cache`;
 
+  let localModels: string[] = [];
+  let statusRequest = 0;
   let pullingModel = false;
 
   type OllamaStatusState = "idle" | "checking" | "ok" | "error";
@@ -429,7 +432,16 @@
     }
   }
 
+  async function onTitleProviderChange(event: Event): Promise<void> {
+    const value = (event.currentTarget as HTMLSelectElement).value;
+    await writeOptions({ titleProvider: value === "compatible" ? "compatible" : "ollama" });
+    void refreshOllamaStatus();
+    await svelteTick();
+    positionOllamaMenu();
+  }
+
   async function refreshOllamaStatus(): Promise<void> {
+    const request = ++statusRequest;
     const enabled = !!$settings.ollamaTitlesEnabled;
     const baseUrl = $settings.ollamaBaseUrl ?? "http://127.0.0.1:11434";
     const model = $settings.ollamaModel ?? "gemma3:4b";
@@ -447,9 +459,22 @@
     ollamaStatusDetails = "";
 
     try {
+      if ($settings.titleProvider === "compatible") {
+        localModels = [];
+        const chat = createLocalChat($settings.localChatBaseUrl, timeoutMs);
+        const models = await chat.listModels();
+        if (request !== statusRequest) { return; }
+        localModels = models;
+        ollamaStatusState = "ok";
+        ollamaStatusLabel = models.length ? "Reachable" : "No models";
+        ollamaStatusDetails = models.includes($settings.localChatModel)
+          ? "Model available" : "Select a model served by your local server.";
+        return;
+      }
       const client = createOllamaClient({ baseUrl, timeoutMs });
       const version = await client.getVersion();
       const tags = await client.listModels();
+      if (request !== statusRequest) { return; }
 
       const versionStr = version?.version ? `v${version.version}` : "v?";
       const installed = isModelInstalled(tags, model);
@@ -461,6 +486,7 @@
         : `Model ${model}: not installed`;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      if (request !== statusRequest) { return; }
       ollamaStatusState = "error";
       ollamaStatusLabel = "Unreachable";
       ollamaStatusDetails = msg;
@@ -470,6 +496,7 @@
   async function onToggleOllamaEnabled(event: Event): Promise<void> {
     const el = event.currentTarget as HTMLInputElement;
     const enabled = !!el?.checked;
+    statusRequest++;
     await writeOptions({ ollamaTitlesEnabled: enabled });
 
     if (enabled) {
@@ -572,8 +599,11 @@
 
   async function onChangeOllamaBaseUrl(event: Event): Promise<void> {
     const el = event.currentTarget as HTMLInputElement;
-    const next = normalizeOllamaBaseUrl(el?.value ?? "");
-    await writeOptions({ ollamaBaseUrl: next });
+    if ($settings.titleProvider === "compatible") {
+      await writeOptions({ localChatBaseUrl: el.value.trim(), localChatModel: "" });
+    } else {
+      await writeOptions({ ollamaBaseUrl: normalizeOllamaBaseUrl(el?.value ?? "") });
+    }
 
     if (showOllamaMenu && $settings.ollamaTitlesEnabled) {
       void refreshOllamaStatus();
@@ -583,6 +613,11 @@
   async function onChangeOllamaModel(event: Event): Promise<void> {
     const el = event.currentTarget as HTMLInputElement;
     const next = (el?.value ?? "").trim();
+    if ($settings.titleProvider === "compatible") {
+      await writeOptions({ localChatModel: next });
+      ollamaStatusDetails = next ? "Model available" : "Select a local model.";
+      return;
+    }
     await writeOptions({ ollamaModel: next });
 
     if (showOllamaMenu && $settings.ollamaTitlesEnabled) {
@@ -619,7 +654,7 @@
     event.preventDefault();
     event.stopPropagation();
 
-    if (pullingModel) {
+    if ($settings.titleProvider === "compatible" || pullingModel) {
       return;
     }
 
@@ -1332,6 +1367,13 @@
 
     titleInFlight = { ...titleInFlight, [key]: true };
 
+    const selected = $settings;
+    const selectionChanged = () =>
+      !$settings.ollamaTitlesEnabled || selected.titleProvider !== $settings.titleProvider ||
+      selected.localChatBaseUrl !== $settings.localChatBaseUrl ||
+      selected.localChatModel !== $settings.localChatModel ||
+      selected.ollamaBaseUrl !== $settings.ollamaBaseUrl ||
+      selected.ollamaModel !== $settings.ollamaModel;
     try {
       const baseUrl = $settings.ollamaBaseUrl ?? "http://127.0.0.1:11434";
       const model = $settings.ollamaModel ?? "gemma3:4b";
@@ -1339,6 +1381,9 @@
       const timeoutMs = $settings.ollamaRequestTimeoutMs ?? 15000;
       const maxEntries = $settings.ollamaTitleCacheMaxEntries ?? 1000;
 
+      if (selected.titleProvider === "compatible" && !selected.localChatModel) {
+        throw new Error("Select a local model in the list settings first.");
+      }
       if (!item.file) { return; }
       const noteTextRaw = await window.app.vault.cachedRead(item.file);
       const noteText = prepareNoteTextForOllama(noteTextRaw, maxChars);
@@ -1347,36 +1392,47 @@
         noteText,
       });
 
-      const client = createOllamaClient({ baseUrl, timeoutMs });
-
+      if (selectionChanged()) {
+        return;
+      }
       let res: OllamaGenerateResponse;
-      try {
-        res = await client.generate(
-          {
-            model,
-            prompt,
-            format: DAILY_TITLE_SCHEMA,
-            options: {
-              temperature: 0.2,
-              num_predict: 120,
+      if (selected.titleProvider === "compatible") {
+        const client = createLocalChat(selected.localChatBaseUrl, timeoutMs);
+        res = { response: await client.generate(selected.localChatModel, prompt) };
+      } else {
+        const client = createOllamaClient({ baseUrl, timeoutMs });
+
+        try {
+          res = await client.generate(
+            {
+              model,
+              prompt,
+              format: DAILY_TITLE_SCHEMA,
+              options: {
+                temperature: 0.2,
+                num_predict: 120,
+              },
             },
-          },
-          { timeoutMs }
-        );
-      } catch (_err) {
-        // Some Ollama versions don’t support JSON Schema format; retry with plain JSON.
-        res = await client.generate(
-          {
-            model,
-            prompt,
-            format: "json",
-            options: {
-              temperature: 0.2,
-              num_predict: 120,
+            { timeoutMs }
+          );
+        } catch (_err) {
+          // Some Ollama versions don’t support JSON Schema format; retry with plain JSON.
+          res = await client.generate(
+            {
+              model,
+              prompt,
+              format: "json",
+              options: {
+                temperature: 0.2,
+                num_predict: 120,
+              },
             },
-          },
-          { timeoutMs }
-        );
+            { timeoutMs }
+          );
+        }
+      }
+      if (selectionChanged()) {
+        return;
       }
 
       if (res?.error) {
@@ -1405,7 +1461,7 @@
     } catch (err) {
       console.error("[Calendar] Failed to generate title", err);
       const msg = err instanceof Error ? err.message : String(err);
-      new Notice(`Ollama title generation failed: ${msg}`);
+      new Notice(`Local title generation failed: ${msg}`);
     } finally {
       titleInFlight = { ...titleInFlight, [key]: false };
     }
@@ -2446,12 +2502,12 @@
               <div class="calendar-ollama-menu-section">
                 <div class="calendar-ollama-menu-row">
                   <div class="calendar-ollama-menu-title">
-                    <span>Ollama</span>
+                    <span>Local titles</span>
                     <button
                       class="calendar-tip"
                       type="button"
-                      aria-label="Help: Toggle on to enable local Ollama for list title generation (no file renames)."
-                      data-calendar-tooltip="Toggle on to enable local Ollama for list title generation (no file renames)."
+                      aria-label="Help: Toggle on to generate list titles with a local server (no file renames)."
+                      data-calendar-tooltip="Toggle on to generate list titles with a local server (no file renames)."
                       on:mouseenter={onTipEnter}
                       on:mouseleave={onTipLeave}
                       on:focus={onTipEnter}
@@ -2474,55 +2530,82 @@
                 {#if $settings.ollamaTitlesEnabled}
                   <div class="calendar-ollama-menu-fields">
                     <div class="calendar-ollama-field">
-                      <label for={ollamaUrlInputId}>
-                        URL
-                        <button
-                          class="calendar-tip"
-                          type="button"
-                          aria-label="Help: Usually http://127.0.0.1:11434"
-                          data-calendar-tooltip="Usually http://127.0.0.1:11434"
-                          on:mouseenter={onTipEnter}
-                          on:mouseleave={onTipLeave}
-                          on:focus={onTipEnter}
-                          on:blur={onTipLeave}
-                        >
-                          ?
-                        </button>
-                      </label>
-                      <input
-                        id={ollamaUrlInputId}
-                        type="text"
-                        value={$settings.ollamaBaseUrl}
-                        placeholder="http://127.0.0.1:11434"
-                        on:change={onChangeOllamaBaseUrl}
-                      />
+                      <label for={`${ollamaIdPrefix}-provider`}>Provider</label>
+                      <select id={`${ollamaIdPrefix}-provider`} value={$settings.titleProvider} on:change={onTitleProviderChange}>
+                        <option value="ollama">Ollama</option>
+                        <option value="compatible">OpenAI-compatible (local)</option>
+                      </select>
                     </div>
+                    {#if $settings.titleProvider === "compatible"}
+                      <div class="calendar-ollama-field">
+                        <label for={ollamaUrlInputId}>Base URL</label>
+                        <input id={ollamaUrlInputId} type="text" value={$settings.localChatBaseUrl}
+                          placeholder="http://127.0.0.1:1234/v1" on:change={onChangeOllamaBaseUrl} />
+                      </div>
+                      <div class="calendar-ollama-field">
+                        <label for={ollamaModelInputId}>Model</label>
+                        <select id={ollamaModelInputId} value={$settings.localChatModel} on:change={onChangeOllamaModel}>
+                          <option value="">Select a model</option>
+                          {#if $settings.localChatModel && !localModels.includes($settings.localChatModel)}
+                            <option value={$settings.localChatModel}>{$settings.localChatModel}</option>
+                          {/if}
+                          {#each localModels as id}
+                            <option value={id}>{id}</option>
+                          {/each}
+                        </select>
+                      </div>
+                    {:else}
+                      <div class="calendar-ollama-field">
+                        <label for={ollamaUrlInputId}>
+                          URL
+                          <button
+                            class="calendar-tip"
+                            type="button"
+                            aria-label="Help: Usually http://127.0.0.1:11434"
+                            data-calendar-tooltip="Usually http://127.0.0.1:11434"
+                            on:mouseenter={onTipEnter}
+                            on:mouseleave={onTipLeave}
+                            on:focus={onTipEnter}
+                            on:blur={onTipLeave}
+                          >
+                            ?
+                          </button>
+                        </label>
+                        <input
+                          id={ollamaUrlInputId}
+                          type="text"
+                          value={$settings.ollamaBaseUrl}
+                          placeholder="http://127.0.0.1:11434"
+                          on:change={onChangeOllamaBaseUrl}
+                        />
+                      </div>
 
-                    <div class="calendar-ollama-field">
-                      <label for={ollamaModelInputId}>
-                        Model
-                        <button
-                          class="calendar-tip"
-                          type="button"
-                          aria-label="Help: e.g. gemma3:4b"
-                          data-calendar-tooltip="e.g. gemma3:4b"
-                          on:mouseenter={onTipEnter}
-                          on:mouseleave={onTipLeave}
-                          on:focus={onTipEnter}
-                          on:blur={onTipLeave}
-                        >
-                          ?
-                        </button>
-                      </label>
-                      <input
-                        id={ollamaModelInputId}
-                        type="text"
-                        value={$settings.ollamaModel}
-                        placeholder="gemma3:4b"
-                        on:change={onChangeOllamaModel}
-                      />
-                    </div>
+                      <div class="calendar-ollama-field">
+                        <label for={ollamaModelInputId}>
+                          Model
+                          <button
+                            class="calendar-tip"
+                            type="button"
+                            aria-label="Help: e.g. gemma3:4b"
+                            data-calendar-tooltip="e.g. gemma3:4b"
+                            on:mouseenter={onTipEnter}
+                            on:mouseleave={onTipLeave}
+                            on:focus={onTipEnter}
+                            on:blur={onTipLeave}
+                          >
+                            ?
+                          </button>
+                        </label>
+                        <input
+                          id={ollamaModelInputId}
+                          type="text"
+                          value={$settings.ollamaModel}
+                          placeholder="gemma3:4b"
+                          on:change={onChangeOllamaModel}
+                        />
+                      </div>
 
+                    {/if}
                     <div class="calendar-ollama-field">
                       <label for={ollamaMaxCharsInputId}>
                         Max chars
@@ -2610,15 +2693,17 @@
                       Check
                     </button>
 
-                    <button
-                      class="calendar-ollama-action"
-                      type="button"
-                      disabled={pullingModel}
-                      title={`Pull ${OLLAMA_PULL_MODEL}`}
-                      on:click={onClickPullModel}
-                    >
-                      {pullingModel ? "Pulling…" : "Pull"}
-                    </button>
+                    {#if $settings.titleProvider !== "compatible"}
+                      <button
+                        class="calendar-ollama-action"
+                        type="button"
+                        disabled={pullingModel}
+                        title={`Pull ${OLLAMA_PULL_MODEL}`}
+                        on:click={onClickPullModel}
+                      >
+                        {pullingModel ? "Pulling…" : "Pull"}
+                      </button>
+                    {/if}
 
                     <button
                       class="calendar-ollama-action calendar-ollama-action--danger"

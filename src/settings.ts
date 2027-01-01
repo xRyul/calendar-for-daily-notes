@@ -35,7 +35,10 @@ export interface ISettings {
 
   localeOverride: ILocaleOverride;
 
-  // Ollama (local) generated list titles
+  // Local title generation. Keep the two servers and models independent.
+  titleProvider: "ollama" | "compatible";
+  localChatBaseUrl: string;
+  localChatModel: string;
   ollamaTitlesEnabled: boolean;
   ollamaBaseUrl: string;
   ollamaModel: string;
@@ -80,6 +83,9 @@ export const defaultSettings = Object.freeze({
 
   localeOverride: "system-default",
 
+  titleProvider: "ollama",
+  localChatBaseUrl: "http://127.0.0.1:1234/v1",
+  localChatModel: "",
   ollamaTitlesEnabled: false,
   ollamaBaseUrl: "http://127.0.0.1:11434",
   ollamaModel: "gemma3:4b",

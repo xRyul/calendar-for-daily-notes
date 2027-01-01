@@ -41,7 +41,7 @@ export type OllamaClient = {
   ) => Promise<OllamaGenerateResponse>;
 };
 
-function withTimeout<T>(
+export function withTimeout<T>(
   promise: Promise<T>,
   timeoutMs?: number,
   label = "request"
